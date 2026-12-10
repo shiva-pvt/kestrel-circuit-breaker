@@ -1,0 +1,77 @@
+export class CircuitOpenError extends Error {
+  constructor(name) {
+    super(`Circuit breaker '${name}' is OPEN`);
+    this.name = "CircuitOpenError";
+  }
+}
+
+/**
+ * Distributed resilience circuit breaker supporting CLOSED, OPEN, and HALF_OPEN states.
+ */
+export class CircuitBreaker {
+  constructor({
+    name = "default",
+    failureThreshold = 3,
+    cooldownMs = 5000,
+    halfOpenMaxCalls = 2,
+    clock = () => Date.now(),
+  } = {}) {
+    this.name = name;
+    this.failureThreshold = failureThreshold;
+    this.cooldownMs = cooldownMs;
+    this.halfOpenMaxCalls = halfOpenMaxCalls;
+    this.clock = clock;
+
+    this.state = "CLOSED";
+    this.consecutiveFailures = 0;
+    this.openedAt = 0;
+    this.halfOpenSuccesses = 0;
+    this.metrics = { total: 0, successes: 0, failures: 0, rejected: 0 };
+  }
+
+  #refreshState() {
+    if (this.state === "OPEN" && this.clock() - this.openedAt >= this.cooldownMs) {
+      this.state = "HALF_OPEN";
+      this.halfOpenSuccesses = 0;
+    }
+  }
+
+  async execute(fn, fallback = null) {
+    this.#refreshState();
+    this.metrics.total += 1;
+
+    if (this.state === "OPEN") {
+      this.metrics.rejected += 1;
+      if (fallback) {
+        return fallback();
+      }
+      throw new CircuitOpenError(this.name);
+    }
+
+    try {
+      const result = await fn();
+      this.metrics.successes += 1;
+      if (this.state === "HALF_OPEN") {
+        this.halfOpenSuccesses += 1;
+        if (this.halfOpenSuccesses >= this.halfOpenMaxCalls) {
+          this.state = "CLOSED";
+          this.consecutiveFailures = 0;
+        }
+      } else {
+        this.consecutiveFailures = 0;
+      }
+      return result;
+    } catch (error) {
+      this.metrics.failures += 1;
+      this.consecutiveFailures += 1;
+      if (this.state === "HALF_OPEN" || this.consecutiveFailures >= this.failureThreshold) {
+        this.state = "OPEN";
+        this.openedAt = this.clock();
+      }
+      if (fallback) {
+        return fallback(error);
+      }
+      throw error;
+    }
+  }
+}
