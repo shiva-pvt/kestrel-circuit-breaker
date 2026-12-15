@@ -16,6 +16,16 @@ export class CircuitBreaker {
     halfOpenMaxCalls = 2,
     clock = () => Date.now(),
   } = {}) {
+    if (!Number.isInteger(failureThreshold) || failureThreshold < 1) {
+      throw new RangeError("failureThreshold must be a positive integer");
+    }
+    if (!Number.isFinite(cooldownMs) || cooldownMs < 0) {
+      throw new RangeError("cooldownMs must be a non-negative number");
+    }
+    if (!Number.isInteger(halfOpenMaxCalls) || halfOpenMaxCalls < 1) {
+      throw new RangeError("halfOpenMaxCalls must be a positive integer");
+    }
+
     this.name = name;
     this.failureThreshold = failureThreshold;
     this.cooldownMs = cooldownMs;
@@ -26,6 +36,7 @@ export class CircuitBreaker {
     this.consecutiveFailures = 0;
     this.openedAt = 0;
     this.halfOpenSuccesses = 0;
+    this.halfOpenInFlight = 0;
     this.metrics = { total: 0, successes: 0, failures: 0, rejected: 0 };
   }
 
@@ -33,19 +44,48 @@ export class CircuitBreaker {
     if (this.state === "OPEN" && this.clock() - this.openedAt >= this.cooldownMs) {
       this.state = "HALF_OPEN";
       this.halfOpenSuccesses = 0;
+      this.halfOpenInFlight = 0;
     }
+  }
+
+  reset() {
+    this.state = "CLOSED";
+    this.consecutiveFailures = 0;
+    this.openedAt = 0;
+    this.halfOpenSuccesses = 0;
+    this.halfOpenInFlight = 0;
+  }
+
+  snapshot() {
+    this.#refreshState();
+    return {
+      name: this.name,
+      state: this.state,
+      consecutiveFailures: this.consecutiveFailures,
+      halfOpenInFlight: this.halfOpenInFlight,
+      metrics: { ...this.metrics },
+    };
   }
 
   async execute(fn, fallback = null) {
     this.#refreshState();
     this.metrics.total += 1;
 
-    if (this.state === "OPEN") {
+    const halfOpenSaturated =
+      this.state === "HALF_OPEN" &&
+      this.halfOpenSuccesses + this.halfOpenInFlight >= this.halfOpenMaxCalls;
+
+    if (this.state === "OPEN" || halfOpenSaturated) {
       this.metrics.rejected += 1;
       if (fallback) {
         return fallback();
       }
       throw new CircuitOpenError(this.name);
+    }
+
+    const enteredHalfOpen = this.state === "HALF_OPEN";
+    if (enteredHalfOpen) {
+      this.halfOpenInFlight += 1;
     }
 
     try {
@@ -72,6 +112,10 @@ export class CircuitBreaker {
         return fallback(error);
       }
       throw error;
+    } finally {
+      if (enteredHalfOpen && this.halfOpenInFlight > 0) {
+        this.halfOpenInFlight -= 1;
+      }
     }
   }
 }
