@@ -66,3 +66,21 @@ test("CircuitBreaker validates constructor bounds", () => {
   assert.throws(() => new CircuitBreaker({ cooldownMs: -1 }), RangeError);
   assert.throws(() => new CircuitBreaker({ halfOpenMaxCalls: 0 }), RangeError);
 });
+
+test("CircuitBreaker emits onStateChange transitions", async () => {
+  let now = 0;
+  const events = [];
+  const breaker = new CircuitBreaker({
+    name: "auth-svc",
+    failureThreshold: 1,
+    cooldownMs: 100,
+    halfOpenMaxCalls: 1,
+    clock: () => now,
+    onStateChange: (ev) => events.push(`${ev.from}->${ev.to}`),
+  });
+
+  await assert.rejects(() => breaker.execute(async () => { throw new Error("fail"); }));
+  now = 150;
+  await breaker.execute(async () => "ok");
+  assert.deepEqual(events, ["CLOSED->OPEN", "OPEN->HALF_OPEN", "HALF_OPEN->CLOSED"]);
+});

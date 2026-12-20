@@ -15,6 +15,7 @@ export class CircuitBreaker {
     cooldownMs = 5000,
     halfOpenMaxCalls = 2,
     clock = () => Date.now(),
+    onStateChange = null,
   } = {}) {
     if (!Number.isInteger(failureThreshold) || failureThreshold < 1) {
       throw new RangeError("failureThreshold must be a positive integer");
@@ -31,6 +32,7 @@ export class CircuitBreaker {
     this.cooldownMs = cooldownMs;
     this.halfOpenMaxCalls = halfOpenMaxCalls;
     this.clock = clock;
+    this.onStateChange = typeof onStateChange === "function" ? onStateChange : null;
 
     this.state = "CLOSED";
     this.consecutiveFailures = 0;
@@ -40,16 +42,26 @@ export class CircuitBreaker {
     this.metrics = { total: 0, successes: 0, failures: 0, rejected: 0 };
   }
 
+  #setState(nextState) {
+    if (this.state !== nextState) {
+      const prev = this.state;
+      this.state = nextState;
+      if (this.onStateChange) {
+        this.onStateChange({ name: this.name, from: prev, to: nextState });
+      }
+    }
+  }
+
   #refreshState() {
     if (this.state === "OPEN" && this.clock() - this.openedAt >= this.cooldownMs) {
-      this.state = "HALF_OPEN";
+      this.#setState("HALF_OPEN");
       this.halfOpenSuccesses = 0;
       this.halfOpenInFlight = 0;
     }
   }
 
   reset() {
-    this.state = "CLOSED";
+    this.#setState("CLOSED");
     this.consecutiveFailures = 0;
     this.openedAt = 0;
     this.halfOpenSuccesses = 0;
@@ -94,7 +106,7 @@ export class CircuitBreaker {
       if (this.state === "HALF_OPEN") {
         this.halfOpenSuccesses += 1;
         if (this.halfOpenSuccesses >= this.halfOpenMaxCalls) {
-          this.state = "CLOSED";
+          this.#setState("CLOSED");
           this.consecutiveFailures = 0;
         }
       } else {
@@ -105,7 +117,7 @@ export class CircuitBreaker {
       this.metrics.failures += 1;
       this.consecutiveFailures += 1;
       if (this.state === "HALF_OPEN" || this.consecutiveFailures >= this.failureThreshold) {
-        this.state = "OPEN";
+        this.#setState("OPEN");
         this.openedAt = this.clock();
       }
       if (fallback) {
