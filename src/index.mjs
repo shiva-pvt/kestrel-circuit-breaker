@@ -68,6 +68,13 @@ export class CircuitBreaker {
     this.halfOpenInFlight = 0;
   }
 
+  trip() {
+    this.#setState("OPEN");
+    this.openedAt = this.clock();
+    this.halfOpenSuccesses = 0;
+    this.halfOpenInFlight = 0;
+  }
+
   snapshot() {
     this.#refreshState();
     return {

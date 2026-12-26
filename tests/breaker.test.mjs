@@ -83,4 +83,8 @@ test("CircuitBreaker emits onStateChange transitions", async () => {
   now = 150;
   await breaker.execute(async () => "ok");
   assert.deepEqual(events, ["CLOSED->OPEN", "OPEN->HALF_OPEN", "HALF_OPEN->CLOSED"]);
+
+  breaker.trip();
+  assert.equal(breaker.snapshot().state, "OPEN");
+  await assert.rejects(() => breaker.execute(async () => "blocked"), CircuitOpenError);
 });
